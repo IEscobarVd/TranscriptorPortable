@@ -1,179 +1,97 @@
 import sys
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget,
-    QVBoxLayout, QHBoxLayout,
-    QPushButton, QLabel, QTextEdit,
-    QFileDialog, QProgressBar
+    QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,
+    QPushButton,QLabel,QTextEdit,QFileDialog,QProgressBar,QMessageBox
 )
-
-from PySide6.QtCore import QThread, QObject, Signal
-
-from transcriber import Transcriber
-
-
-# -------------------------
-# WORKER (HILO SECUNDARIO)
-# -------------------------
-class Worker(QObject):
-    finished = Signal(str)
-    progress = Signal(int)
-
-    def __init__(self, transcriber, archivo):
-        super().__init__()
-        self.transcriber = transcriber
-        self.archivo = archivo
-
-    def run(self):
-        segmentos, info = self.transcriber.model.transcribe(self.archivo)
-
-        texto = ""
-
-        for segment in segmentos:
-            texto += segment.text + " "
-
-            if getattr(info, "duration", None):
-                progreso = int((segment.end / info.duration) * 100)
-            else:
-                progreso = 0
-
-            self.progress.emit(min(progreso, 100))
-
-        self.progress.emit(100)
-        self.finished.emit(texto)
-
-
-# -------------------------
-# INTERFAZ
-# -------------------------
-class TranscriptorApp(QMainWindow):
+from PySide6.QtCore import QThread
+from worker import Worker
+from exporter import Exporter
+class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-
-        self.setWindowTitle("Transcriptor Local")
-        self.setMinimumSize(900, 600)
-
-        self.archivo = ""
-        self.transcriptor = Transcriber()
-
-        central = QWidget()
-        self.setCentralWidget(central)
-
-        layout = QVBoxLayout()
-
-        # Archivo
-        self.label = QLabel("Archivo: ninguno seleccionado")
-        layout.addWidget(self.label)
-
-        # Botón archivo
-        btn_file = QPushButton("Seleccionar archivo")
-        btn_file.clicked.connect(self.seleccionar_archivo)
-        layout.addWidget(btn_file)
-
-        # Botón transcribir
-        self.btn = QPushButton("Transcribir")
-        self.btn.clicked.connect(self.transcribir)
-        layout.addWidget(self.btn)
-
-        # 🔥 BARRA DE PROGRESO
-        self.progress = QProgressBar()
-        self.progress.setValue(0)
-        layout.addWidget(self.progress)
-
-        # Texto resultado
-        self.texto = QTextEdit()
-        layout.addWidget(self.texto)
-
-        # Botones guardar
-        botones = QHBoxLayout()
-
-        btn_txt = QPushButton("Guardar TXT")
-        btn_txt.clicked.connect(self.guardar_txt)
-
-        btn_docx = QPushButton("Guardar DOCX")
-        btn_docx.clicked.connect(self.guardar_docx)
-
-        botones.addWidget(btn_txt)
-        botones.addWidget(btn_docx)
-
-        layout.addLayout(botones)
-
-        central.setLayout(layout)
-
-    # -------------------------
-    # FUNCIONES
-    # -------------------------
-
-    def seleccionar_archivo(self):
-        archivo, _ = QFileDialog.getOpenFileName(
-            self,
-            "Seleccionar archivo",
-            "",
-            "Audio/Video (*.mp3 *.wav *.m4a *.mp4 *.mkv *.avi)"
-        )
-
-        if archivo:
-            self.archivo = archivo
-            self.label.setText(f"Archivo: {archivo}")
-
+        self.setWindowTitle("Transcriptor Portable")
+        self.resize(900,600)
+        self.exporter=Exporter()
+        self.archivo=""
+        self.resultado=None
+        c=QWidget()
+        self.setCentralWidget(c)
+        l=QVBoxLayout(c)
+        self.lblArchivo=QLabel("Archivo: Ninguno")
+        l.addWidget(self.lblArchivo)
+        fila=QHBoxLayout()
+        self.btnSel=QPushButton("Seleccionar archivo")
+        self.btnSel.clicked.connect(self.seleccionar)
+        fila.addWidget(self.btnSel)
+        self.btnTrans=QPushButton("Transcribir")
+        self.btnTrans.clicked.connect(self.transcribir)
+        fila.addWidget(self.btnTrans)
+        l.addLayout(fila)
+        self.progress=QProgressBar()
+        l.addWidget(self.progress)
+        self.lblEstado=QLabel("Estado: Esperando")
+        l.addWidget(self.lblEstado)
+        self.txt=QTextEdit()
+        l.addWidget(self.txt)
+        fila2=QHBoxLayout()
+        self.btnTxt=QPushButton("Guardar TXT")
+        self.btnTxt.clicked.connect(self.guardar_txt)
+        fila2.addWidget(self.btnTxt)
+        self.btnDoc=QPushButton("Guardar DOCX")
+        self.btnDoc.clicked.connect(self.guardar_docx)
+        fila2.addWidget(self.btnDoc)
+        self.btnSrt=QPushButton("Guardar SRT")
+        self.btnSrt.clicked.connect(self.guardar_srt)
+        fila2.addWidget(self.btnSrt)
+        l.addLayout(fila2)
+    def seleccionar(self):
+        f,_=QFileDialog.getOpenFileName(
+            self,"Seleccionar","","Audio/Video (*.mp4 *.mkv *.avi *.mov *.mp3 *.wav *.m4a *.flac *.aac *.ogg)")
+        if f:
+            self.archivo=f
+            self.lblArchivo.setText(f"Archivo: {f}")
     def transcribir(self):
         if not self.archivo:
-            self.texto.setText("Selecciona un archivo primero")
+            QMessageBox.warning(self,"Aviso","Seleccione un archivo.")
             return
-
-        self.texto.setText("Transcribiendo...")
+        self.btnTrans.setEnabled(False)
         self.progress.setValue(0)
-
-        self.thread = QThread()
-        self.worker = Worker(self.transcriptor, self.archivo)
-
+        self.lblEstado.setText("Estado: Iniciando...")
+        self.thread=QThread()
+        self.worker=Worker(self.archivo)
         self.worker.moveToThread(self.thread)
-
         self.thread.started.connect(self.worker.run)
-        self.worker.progress.connect(self.actualizar_progreso)
-        self.worker.finished.connect(self.on_resultado)
-        self.worker.finished.connect(self.thread.quit)
-
+        self.worker.progreso.connect(self.progress.setValue)
+        self.worker.estado.connect(lambda s:self.lblEstado.setText(f"Estado: {s}"))
+        self.worker.finalizado.connect(self.finalizado)
+        self.worker.error.connect(self.error)
+        self.worker.finalizado.connect(self.thread.quit)
+        self.worker.error.connect(self.thread.quit)
+        self.thread.finished.connect(self.thread.deleteLater)
         self.thread.start()
-
-    def actualizar_progreso(self, valor):
-        self.progress.setValue(valor)
-
-    def on_resultado(self, texto):
-        self.texto.setText(texto)
-
+    def finalizado(self,res):
+        self.resultado=res
+        self.txt.setPlainText(res["texto"])
+        self.lblEstado.setText("Estado: Finalizado")
+        self.btnTrans.setEnabled(True)
+    def error(self,msg):
+        QMessageBox.critical(self,"Error",msg)
+        self.lblEstado.setText("Estado: Error")
+        self.btnTrans.setEnabled(True)
     def guardar_txt(self):
-        archivo, _ = QFileDialog.getSaveFileName(
-            self,
-            "Guardar TXT",
-            "",
-            "Texto (*.txt)"
-        )
-
-        if archivo:
-            with open(archivo, "w", encoding="utf-8") as f:
-                f.write(self.texto.toPlainText())
-
+        if not self.resultado:return
+        f,_=QFileDialog.getSaveFileName(self,"Guardar TXT","","Texto (*.txt)")
+        if f:self.exporter.guardar_txt(self.resultado["texto"],f)
     def guardar_docx(self):
-        from docx import Document
-
-        archivo, _ = QFileDialog.getSaveFileName(
-            self,
-            "Guardar DOCX",
-            "",
-            "Word (*.docx)"
-        )
-
-        if archivo:
-            doc = Document()
-            doc.add_paragraph(self.texto.toPlainText())
-            doc.save(archivo)
-
-
-# -------------------------
-# MAIN
-# -------------------------
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    ventana = TranscriptorApp()
-    ventana.show()
+        if not self.resultado:return
+        f,_=QFileDialog.getSaveFileName(self,"Guardar DOCX","","Word (*.docx)")
+        if f:self.exporter.guardar_docx(self.resultado["texto"],f)
+    def guardar_srt(self):
+        if not self.resultado:return
+        f,_=QFileDialog.getSaveFileName(self,"Guardar SRT","","SubRip (*.srt)")
+        if f:self.exporter.guardar_srt(self.resultado["segmentos"],f)
+if __name__=="__main__":
+    app=QApplication(sys.argv)
+    w=MainWindow()
+    w.show()
     sys.exit(app.exec())
